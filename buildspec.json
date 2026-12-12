@@ -36,10 +36,10 @@
             "bundleId": "com.example.plugintemplate-for-obs"
         }
     },
-    "name": "plugintemplate-for-obs",
-    "displayName": "Plugin Template for OBS",
+    "name": "shuffle-24-7-playlist",
+    "displayName": "Shuffle 24/7 Playlist",
     "version": "1.0.0",
-    "author": "Your Name Here",
+    "author": "hammerdick666",
     "website": "https://example.com",
     "email": "me@example.com"
 }
