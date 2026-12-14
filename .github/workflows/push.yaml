@@ -60,6 +60,76 @@ jobs:
           config: RelWithDebInfo
           package: ${{ steps.tag.outputs.tag != '' }}
 
+      - name: Build installer (.exe)
+        continue-on-error: true
+        run: |
+          $zip = Get-ChildItem -Path release -Filter "*windows-x64.zip" | Where-Object { $_.Name -notmatch 'pdb' } | Select-Object -First 1
+          if (-not $zip) { throw "Could not find the packaged zip in the release folder." }
+
+          $work = Join-Path $PWD "installer-work"
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          Expand-Archive -Path $zip.FullName -DestinationPath $work -Force
+
+          Write-Host "---- Zip contents ----"
+          Get-ChildItem -Path $work -Recurse | ForEach-Object { Write-Host $_.FullName.Substring($work.Length) }
+          Write-Host "----------------------"
+
+          $dll = Get-ChildItem -Path $work -Recurse -Filter *.dll | Where-Object { $_.Directory.Name -eq '64bit' } | Select-Object -First 1
+          if (-not $dll) { throw "No plugin DLL found in a 64bit folder - see the listing above." }
+
+          $layout = $dll.Directory.Parent.Name
+          $root = $dll.Directory.Parent.Parent.FullName
+          $name = "${{ steps.setup.outputs.pluginName }}"
+          $version = "${{ steps.setup.outputs.pluginVersion }}"
+
+          if ($layout -eq 'bin') {
+            $dir = '{commonappdata}\obs-studio\plugins\' + $name
+          } elseif ($layout -eq 'obs-plugins') {
+            $dir = '{commonpf64}\obs-studio'
+          } else {
+            throw "Unrecognised plugin layout '$layout' - see the listing above."
+          }
+
+          $outDir = (Resolve-Path release).Path
+          $issPath = Join-Path $work "installer.iss"
+          $iss = @"
+          [Setup]
+          AppId=ShufflePlaylistOBSPlugin
+          AppName=Shuffle 24/7 Playlist for OBS
+          AppVersion=$version
+          AppPublisher=${{ github.repository_owner }}
+          DefaultDirName=$dir
+          DisableDirPage=yes
+          DisableProgramGroupPage=yes
+          PrivilegesRequired=admin
+          ArchitecturesAllowed=x64
+          ArchitecturesInstallIn64BitMode=x64
+          OutputDir=$outDir
+          OutputBaseFilename=$name-$version-windows-x64-Setup
+          Compression=lzma
+          SolidCompression=yes
+          WizardStyle=modern
+          UninstallDisplayName=Shuffle 24/7 Playlist for OBS
+
+          [Files]
+          Source: "$root\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+
+          [Messages]
+          FinishedLabel=The plugin is installed. Start OBS and open the Docks menu, then choose "Shuffle 24/7 Playlist".
+          "@
+          Set-Content -Path $issPath -Value $iss -Encoding UTF8
+
+          $iscc = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = @("C:\Program Files (x86)\Inno Setup 6\ISCC.exe", "C:\Program Files\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "Inno Setup could not be found or installed." }
+
+          & $iscc /Q $issPath
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
+          Get-ChildItem -Path release
+
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -82,7 +152,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.windows-build.outputs.tag }}
         run: |
-          cat > notes.md <<'EOF'
+          ls -R artifacts
+
+          if ls artifacts/*/*Setup.exe >/dev/null 2>&1; then
+            cat > notes.md <<'EOF'
           ## Shuffle 24/7 Playlist for OBS Studio
 
           A dock for OBS that shuffles your videos and plays them non-stop for a 24/7 stream.
@@ -91,13 +164,36 @@ jobs:
 
           ### Install (Windows, OBS Studio 30 or newer)
           1. Close OBS Studio.
-          2. Download the **installer (.exe)** below and run it.
-             (The .zip is for manual installs: copy its contents into
-             `C:\ProgramData\obs-studio\plugins\shuffle-24-7-playlist\`.)
+          2. Download the **Setup .exe** below and run it.
+          3. Start OBS and open **Docks > Shuffle 24/7 Playlist**.
+
+          Prefer a manual install? Extract the **.zip** into
+          `C:\ProgramData\obs-studio\plugins\shuffle-24-7-playlist\`.
+
+          See the README for how to use it.
+          EOF
+          else
+            cat > notes.md <<'EOF'
+          ## Shuffle 24/7 Playlist for OBS Studio
+
+          A dock for OBS that shuffles your videos and plays them non-stop for a 24/7 stream.
+          Add or remove videos while you are live, and no video repeats until a large share
+          of your library has played.
+
+          ### Install (Windows, OBS Studio 30 or newer)
+          1. Close OBS Studio.
+          2. Download the **.zip** below and extract its contents into
+             `C:\ProgramData\obs-studio\plugins\shuffle-24-7-playlist\`
+             (create the folders if needed).
           3. Start OBS and open **Docks > Shuffle 24/7 Playlist**.
 
           See the README for how to use it.
           EOF
+          fi
+
+          # Replace any existing release with this tag so re-running is safe.
+          gh release delete "$TAG" --yes --cleanup-tag --repo "${{ github.repository }}" || true
+
           gh release create "$TAG" artifacts/*/* \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
